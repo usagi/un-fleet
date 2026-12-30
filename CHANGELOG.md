@@ -1,3 +1,33 @@
+# 0.2.0
+
+Run `un-fleet doctor` before rolling a Rust version out to independent Git repositories. It checks each checkout locally or over SSH.
+
+- Set `rust_targets = []` to check the proposed toolchain, components, host and declared targets. List extra targets such as `wasm32-wasip1` in the array.
+- Set `require_lf = true` to verify Git attributes and actual line endings for tracked Rust, TOML and Cargo.lock files.
+- Unmet requirements hold back sync for that checkout. Other projects continue. No automatic toolchain installation or line-ending repair.
+- Exit codes are 0 for success, 1 for drift, skips or unmet prerequisites, and 2 for errors. Failed SSH workers now retain the last lines of diagnostic output.
+
+## 変更点
+
+複数のリポジトリで Rust の版を揃える前に、`un-fleet doctor` で各作業ツリーの準備状況を確認できる。SSH 先ではそのマシンの環境を調べる。
+
+- `rust_targets = []` で同期予定のツールチェーン、コンポーネント、ホストと宣言済みターゲットを確認する。配列には追加のターゲットも指定できる。
+- `require_lf = true` で Git が追跡する Rust・TOML・Cargo.lock の改行指定と実際の改行を確認する。
+- 不足のある対象への同期を保留し、他の処理を続ける。自動インストールや改行変換は行わない。
+- 終了コードは成功が 0、差分・スキップ・前提不足が 1、エラーが 2。SSH 先で処理が失敗したときに診断出力の末尾が欠ける問題も修正した。
+
+## Upgrade / 更新
+
+```sh
+cargo install un-fleet --version 0.2.0 --locked
+```
+
+Existing inventories work unchanged. Pause scheduled syncs, upgrade workers and then the client to the same version, and run `doctor` after adding the new keys. Rust diagnostics require `rustup` on the non-interactive PATH. Keep build checks for runners, linkers and dependencies.
+
+既存台帳はそのまま使える。定期同期を止め、SSH 先、手元の順に同じ版に更新してから、新項目を設定して `doctor` で確認する。Rust の診断には非対話環境の PATH に `rustup` が必要。ランナーやリンカー、依存関係は引き続きビルドで検査する。
+
+[English](https://github.com/usagi/un-fleet/blob/0.2.0/docs/manual.en.md) · [日本語](https://github.com/usagi/un-fleet/blob/0.2.0/docs/manual.ja.md)
+
 # 0.1.0
 
 - Inspect independent Git checkouts with a TOML inventory. Preview and apply whole-file or single-key updates.

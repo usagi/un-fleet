@@ -31,6 +31,9 @@ pub struct Project {
 	pub enabled: bool,
 	pub branch: Option<String>,
 	pub checks: Option<Vec<Vec<String>>>,
+	pub rust_targets: Option<Vec<String>>,
+	#[serde(default)]
+	pub require_lf: bool,
 }
 
 #[derive(Deserialize)]

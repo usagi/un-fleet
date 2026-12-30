@@ -11,7 +11,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - run: rustup show active-toolchain
@@ -19,4 +19,8 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo package --locked
-      - run: cargo test --locked --manifest-path target/package/un-fleet-0.1.0/Cargo.toml --target-dir target
+      - name: Test the packaged source
+        shell: bash
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          cargo test --locked --manifest-path "target/package/un-fleet-$version/Cargo.toml" --target-dir target

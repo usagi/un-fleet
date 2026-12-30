@@ -34,6 +34,7 @@ ssh="testbox"
 path="{project}"
 branch="main"
 enabled=true
+require_lf=true
 """
     (root / "fleet.toml").write_text(inventory)
 
@@ -44,7 +45,14 @@ enabled=true
     old = "[tool]\nchannel = 'v1' # keep\nlocal = true\n"
     file.write_text(old)
     run("git", "init", "-b", "main", cwd=remote)
+    (remote / ".gitattributes").write_text("*.toml text eol=crlf\n")
     run("git", "add", "tool.toml", cwd=remote)
+    assert "LF issue" in fleet("doctor", expected=1)
+    assert "blocked" in fleet("sync", "--apply", expected=1)
+    assert file.read_text() == old
+    (remote / ".gitattributes").write_text("*.toml text eol=lf\n")
+    run("git", "add", ".gitattributes", cwd=remote)
+    assert "prerequisites satisfied" in fleet("doctor")
     run("git", "-c", "user.name=Example", "-c", "user.email=test@example.invalid",
         "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null",
         "commit", "-m", "initial", cwd=remote)

@@ -6,9 +6,9 @@
 
 [日本語マニュアル](docs/manual.ja.md) · [English manual](docs/manual.en.md) · [Example](examples/basic/fleet.toml)
 
-**0.1.0** is the first release. CLI options and the inventory format may change in future versions.
+**New in 0.2.0** · Run `un-fleet doctor` before updating. See which checkouts lack a Rust target or have unexpected line endings.
 
-**0.1.0** は初期版。今後、コマンドのオプションや台帳の書式が変わる可能性がある。
+**0.2.0 の新機能** · 更新前に `un-fleet doctor` を実行すると、Rust のターゲット不足や改行の問題がある作業ツリーを特定できる。
 
 ## Install / インストール
 
@@ -80,6 +80,12 @@ Put the desired file at `standards/rust-toolchain.toml` next to the inventory. U
 With `key`, only the selected string value in an existing TOML file is replaced. Its quotes may change. Comments, spacing and line endings outside that value stay intact. Sync never regenerates `Cargo.lock` automatically. Use `--locked` in Cargo checks to prevent implicit lockfile updates.
 
 `key` を指定すると、既存の TOML では対象の文字列だけを書き換える。引用符は変わることがあるが、値の外側のコメント、空白、改行は保持する。同期時に `Cargo.lock` を自動再生成することはない。検査で Cargo による暗黙の更新も防ぐには `--locked` を指定する。
+
+## Preflight / 同期前の診断
+
+Add `rust_targets = ["wasm32-wasip1"]` or `require_lf = true` under a project, then run `un-fleet doctor`. Enabled projects also run these checks before sync. No toolchain installation or line-ending repair is attempted.
+
+各プロジェクトに `rust_targets = []` を追加すると同期予定の Rust 環境を、`require_lf = true` で Git の改行指定と実際の改行を診断する。`un-fleet doctor` で先に確認できる。不足があるプロジェクトは同期を保留する。0.1.0 用の台帳には新項目を追加しないこと。
 
 ## SSH / リモートの作業ツリー
 

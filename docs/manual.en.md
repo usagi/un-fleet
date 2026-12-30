@@ -12,18 +12,33 @@ Example with no tool.toml
 ok=0 drift=1 skipped=0 failed=0
 ```
 
-0.1.0 is the first release. CLI options and the inventory format may change. Read the changelog before upgrading and run `status` first after an upgrade.
+CLI options and the inventory format may change. Read the changelog before upgrading and run `status` first after an upgrade.
 
 ## Commands
 
 |Command|Effect|
 |---|---|
+|`doctor`|Check the proposed Rust pin and current line endings where configured|
 |`status`|Compare text even on a dirty checkout|
 |`sync`|Preview changes and check Git eligibility for enabled projects with drift|
 |`sync --apply`|Recheck, write and verify the selected files|
 |`check`|Run configured commands on the specified branch without syncing|
 
 The default inventory is `fleet.toml` in the current directory. Override it with `-c path/to/fleet.toml`. With only audit projects, all checks are skipped. Plans list file and key names without values. Command output and parse diagnostics may include private content.
+
+## Preflight (0.2.0)
+
+Try this on a copy of your inventory. Rust checks require `rustup` on the checkout host’s PATH, including in non-interactive SSH sessions. `ssh_worker` locates only the CLI. Version 0.1.0 rejects these keys. Add either or both lines to the relevant `[[projects]]` entry.
+
+```toml
+rust_targets = ["wasm32-wasip1"]
+require_lf = true
+```
+
+- `un-fleet doctor` includes audit-only projects and skips entries with both checks disabled. On enabled projects, `sync` and `sync --apply` also run the checks. Unmet requirements block writes to that checkout and processing continues. Exit codes are 0 for success, 1 for unmet requirements or skips, and 2 for errors. `status` and `check` remain independent.
+- Even `rust_targets = []` checks the host and the proposed rust-toolchain.toml components and targets against installed rustup components. List extra targets in the array. Excluding the pin with `--file` selects the current pin. No installation is attempted. Use `check` separately to test runners, linkers and builds.
+- `require_lf` checks current Git attributes for explicit `eol=lf` and requires LF or no line breaks in both the index and checkout for tracked .rs, .toml and Cargo.lock files. Untracked and planned new files are excluded. It never converts line endings.
+- Over SSH, the same version runs checks on the checkout host. The only template sent by `doctor` is rust-toolchain.toml when selected for a Rust check.
 
 ## Add an SSH checkout
 

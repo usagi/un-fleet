@@ -29,6 +29,14 @@ pub fn string_value(text: &str, key: &str) -> Result<String> {
 	Ok(field(&doc, key)?.as_str().unwrap().to_owned())
 }
 
+pub fn proposed_text(dir: &Path, changes: &[Change], name: &str) -> Result<String> {
+	let path = dir.join(name);
+	if let Some(change) = changes.iter().find(|c| c.path == path) {
+		return Ok(change.after.clone());
+	}
+	read(&path)?.with_context(|| format!("missing {name}"))
+}
+
 fn read(path: &Path) -> Result<Option<String>> {
 	match path.symlink_metadata() {
 		Ok(m) => {
@@ -96,7 +104,7 @@ pub fn command(dir: &Path, program: &str) -> Command {
 	cmd
 }
 
-fn git_command(dir: &Path) -> Command {
+pub fn git_command(dir: &Path) -> Command {
 	let mut cmd = command(dir, "git");
 	cmd.args(["-c", "core.quotePath=false"]).env("GIT_OPTIONAL_LOCKS", "0");
 	cmd

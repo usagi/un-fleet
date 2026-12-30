@@ -112,9 +112,12 @@ pub fn send(
 // Stream check output, keeping only the last short line as the result.
 // An empty successful login or a truncated stream must never count as success.
 fn receive(input: &mut impl Read) -> Result<Outcome> {
+	receive_into(input, &mut io::stdout().lock())
+}
+
+fn receive_into(input: &mut impl Read, out: &mut impl Write) -> Result<Outcome> {
 	let mut tail = Vec::new();
 	let mut buf = [0u8; 8192];
-	let mut out = io::stdout().lock();
 	loop {
 		let n = input.read(&mut buf)?;
 		if n == 0 {
@@ -128,10 +131,13 @@ fn receive(input: &mut impl Read) -> Result<Outcome> {
 		}
 	}
 	let marker = format!("\n{MARKER}");
-	let pos = tail
-		.windows(marker.len())
-		.rposition(|w| w == marker.as_bytes())
-		.context("no SSH result, verify remote un-fleet and non-interactive PATH")?;
+	let Some(pos) = tail.windows(marker.len()).rposition(|w| w == marker.as_bytes()) else {
+		out.write_all(&tail)?;
+		if !tail.is_empty() && !tail.ends_with(b"\n") {
+			writeln!(out)?;
+		}
+		anyhow::bail!("no SSH result, verify remote un-fleet and non-interactive PATH");
+	};
 	out.write_all(&tail[..pos])?;
 	serde_json::from_slice(&tail[pos + marker.len()..]).context("invalid SSH result")
 }
@@ -160,7 +166,10 @@ pub fn worker() -> Result<ExitCode> {
 			"invalid remote check"
 		);
 	} else {
-		ensure!(!files.is_empty() && checks.is_empty(), "invalid remote file request");
+		ensure!(
+			(matches!(action, Action::Doctor) || !files.is_empty()) && checks.is_empty(),
+			"invalid remote file request"
+		);
 	}
 	let mut names = HashSet::new();
 	let mut rules = Vec::new();
@@ -204,9 +213,18 @@ mod tests {
 		}
 	}
 	#[test]
+	fn failed_worker_preserves_diagnostics_and_separates_the_summary() {
+		for last in ["", "\n"] {
+			let text = format!("{}\nmissing component: rustfmt{last}", "環境".repeat(50));
+			let mut output = Vec::new();
+			assert!(receive_into(&mut text.as_bytes(), &mut output).is_err());
+			assert_eq!(String::from_utf8(output).unwrap(), format!("{}\n", text.trim_end()));
+		}
+	}
+	#[test]
 	fn missing_or_incomplete_reply_fails_closed() {
 		for text in ["", "hello\n", "\nun-fleet/v1 \"Clean", "\nun-fleet/v1 \"Clean\"\nextra"] {
-			assert!(receive(&mut text.as_bytes()).is_err());
+			assert!(receive_into(&mut text.as_bytes(), &mut Vec::new()).is_err());
 		}
 		assert!(matches!(receive(&mut &b"\nun-fleet/v1 \"Skipped\"\n"[..]), Ok(Outcome::Skipped)));
 	}

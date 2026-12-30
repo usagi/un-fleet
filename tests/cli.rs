@@ -297,3 +297,50 @@ fn worker_is_a_relative_executable_path() {
 	.unwrap();
 	run(&t, &["check"], 1);
 }
+
+#[test]
+fn doctor_checks_attributes_and_worktree_before_sync() {
+	let t = fixture(BASE);
+	assert!(run(&t, &["doctor"], 1).contains("skipped=1"));
+	fs::write(t.path().join("fleet.toml"), format!("{BASE}require_lf=true\n")).unwrap();
+	let p = t.path().join("repos/one");
+	fs::write(p.join(".gitattributes"), "*.toml text eol=crlf\n").unwrap();
+	assert!(run(&t, &["doctor"], 1).contains("LF issue"));
+	assert!(run(&t, &["sync", "--apply"], 1).contains("blocked"));
+	assert!(!p.join("style.txt").exists());
+	fs::write(p.join(".gitattributes"), "*.toml text eol=lf\n").unwrap();
+	git(&p, &["add", ".gitattributes", "version.toml"]);
+	git(&p, &["commit", "-m", "lf"]);
+	fs::write(p.join("version.toml"), OLD.replacen('\n', "\r\n", 1)).unwrap();
+	assert!(run(&t, &["doctor"], 1).contains("w/mixed"));
+	fs::write(p.join("version.toml"), OLD).unwrap();
+	run(&t, &["doctor"], 0);
+	run(&t, &["sync", "--apply"], 0);
+}
+
+#[test]
+fn doctor_reads_future_pin_without_installing() {
+	let t = fixture(&format!(
+		"{}rust_targets=[]\n",
+		BASE.replace("version.toml", "rust-toolchain.toml")
+			.replace("tool.channel", "toolchain.channel")
+	));
+	let home = t.path().join("rustup");
+	let path = t.path().join("repos/one/rust-toolchain.toml");
+	let old = "[toolchain]\nchannel='stable'\n";
+	fs::write(&path, old).unwrap();
+	fs::write(t.path().join("rules/rust-toolchain.toml"), "[toolchain]\nchannel='1.999.99'\n").unwrap();
+	for args in [&["doctor"][..], &["sync", "--apply"]] {
+		let r = Command::new(env!("CARGO_BIN_EXE_un-fleet"))
+			.current_dir(t.path())
+			.env("RUSTUP_HOME", &home)
+			.env("RUSTUP_DIST_SERVER", "http://127.0.0.1:1")
+			.args(args)
+			.output()
+			.unwrap();
+		assert_eq!(r.status.code(), Some(1), "{r:?}");
+		assert!(String::from_utf8_lossy(&r.stdout).contains("rust 1.999.99 unavailable"));
+		assert_eq!(fs::read_to_string(&path).unwrap(), old);
+		assert!(!home.join("toolchains").exists());
+	}
+}

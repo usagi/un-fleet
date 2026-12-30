@@ -1,4 +1,5 @@
 mod config;
+mod doctor;
 mod remote;
 mod sync;
 
@@ -22,7 +23,7 @@ struct Cli {
 	/// Limit to named projects. Repeat to select more than one.
 	#[arg(short, long, global = true)]
 	project: Vec<String>,
-	/// Limit status or sync to specific file names. Repeatable.
+	/// Limit status, doctor or sync to specific file names. Repeatable.
 	#[arg(long, global = true)]
 	file: Vec<String>,
 	#[command(subcommand)]
@@ -34,6 +35,8 @@ enum Action {
 	#[command(hide = true)]
 	#[serde(skip)]
 	WorkerV1,
+	/// Diagnose configured prerequisites for the proposed files without writing.
+	Doctor,
 	/// Inspect files without changing them. Drift exits with 1.
 	Status,
 	/// Preview changes. Only --apply writes to eligible repositories.
@@ -70,12 +73,25 @@ fn process(f: &Fleet, p: &Project, action: &Action, ssh_config: Option<&Path>) -
 	if matches!(action, Action::Check) && !p.enabled {
 		return Ok(Outcome::Skipped);
 	}
+	let files = if matches!(action, Action::Doctor) {
+		if p.rust_targets.is_none() && !p.require_lf {
+			println!("  no diagnostics configured");
+			return Ok(Outcome::Skipped);
+		}
+		f.files
+			.iter()
+			.find(|r| p.rust_targets.is_some() && r.name == "rust-toolchain.toml")
+			.map(std::slice::from_ref)
+			.unwrap_or_default()
+	} else {
+		&f.files
+	};
 	let checks = p.checks.as_deref().unwrap_or(&f.checks);
 	if let Some(host) = &p.ssh {
 		println!("  ssh {host}");
-		return remote::send(host, ssh_config, p, action, &f.files, checks);
+		return remote::send(host, ssh_config, p, action, files, checks);
 	}
-	execute(f.checkout(p)?, p, action, &f.files, checks)
+	execute(f.checkout(p)?, p, action, files, checks)
 }
 fn execute(dir: PathBuf, p: &Project, action: &Action, files: &[config::Rule], checks: &[Vec<String>]) -> Result<Outcome> {
 	if matches!(action, Action::Check) {
@@ -84,6 +100,17 @@ fn execute(dir: PathBuf, p: &Project, action: &Action, files: &[config::Rule], c
 		return Ok(Outcome::Clean);
 	}
 	let changes = sync::plan(&dir, files)?;
+	let diagnose = matches!(action, Action::Doctor);
+	if diagnose || (p.enabled && matches!(action, Action::Sync { .. })) {
+		if !doctor::inspect(&dir, p, &changes)? {
+			println!("  blocked: prerequisites not met");
+			return Ok(Outcome::Drift);
+		}
+		if diagnose {
+			println!("  prerequisites satisfied");
+			return Ok(Outcome::Clean);
+		}
+	}
 	if changes.is_empty() {
 		println!("  aligned");
 		return Ok(Outcome::Clean);
@@ -114,7 +141,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 	}
 	let mut fleet = Fleet::load(&cli.config)?;
 	if !cli.file.is_empty() {
-		ensure!(!matches!(cli.action, Action::Check), "--file is only for status or sync");
+		ensure!(!matches!(cli.action, Action::Check), "--file cannot filter check");
 		for name in &cli.file {
 			ensure!(fleet.files.iter().any(|f| f.name == *name), "unknown file: {name}");
 		}
