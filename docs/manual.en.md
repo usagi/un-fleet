@@ -12,6 +12,8 @@ Example with no tool.toml
 ok=0 drift=1 skipped=0 failed=0
 ```
 
+0.1.0 is the first release. CLI options and the inventory format may change. Read the changelog before upgrading and run `status` first after an upgrade.
+
 ## Commands
 
 |Command|Effect|
@@ -47,10 +49,12 @@ un-fleet sync -p demo-linux
 - Even status sends complete selected templates. Keep secrets out. Check sends the selected commands to run as the remote user. Requests are limited to 16 MiB of JSON. Use trusted endpoints only. Never expose worker-v1 as a restricted shell.
 - To enable writes set enabled to true, preview again, then run `un-fleet sync --apply -p demo-linux` and `un-fleet check -p demo-linux`. SSH errors exit 2 without automatic retry. After an interrupted apply, inspect status and remote Git changes before retrying.
 
+`sync` never regenerates `Cargo.lock` automatically. If you explicitly list it as a whole-file rule, sync can replace it. Use `--locked` in Cargo commands run by `check` to prevent implicit lockfile updates.
+
 ## FAQ
 
 - **Can I limit scope?** Use `-p alpha --file tool.toml`. Both flags repeat. Checks accept project filters only.
-- **Are local settings preserved?** A key updates one existing TOML string. A missing key or wrong type fails. Missing files receive the full template. Omitting key synchronizes the entire text including line endings.
+- **Are local settings preserved?** A key updates one existing TOML string. Its quotes may change. Comments, spacing and line endings outside that value stay intact. A missing key or wrong type fails. Missing files receive the full template. Omitting key synchronizes the entire text including line endings.
 - **What if a project fails?** Other projects continue. Inspect status and Git changes before retrying. Writes already completed remain in place.
 
 <details><summary>Inventory, exit codes and safety</summary>

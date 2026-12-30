@@ -6,6 +6,10 @@
 
 [日本語マニュアル](docs/manual.ja.md) · [English manual](docs/manual.en.md) · [Example](examples/basic/fleet.toml)
 
+**0.1.0** is the first release. CLI options and the inventory format may change in future versions.
+
+**0.1.0** は初期版。今後、コマンドのオプションや台帳の書式が変わる可能性がある。
+
 ## Install / インストール
 
 ```sh
@@ -70,6 +74,12 @@ enabled = false
 Put the desired file at `standards/rust-toolchain.toml` next to the inventory. Use `un-fleet sync -p demo --file rust-toolchain.toml` to limit scope. An absent file receives the complete template. A missing key in an existing file is an error.
 
 台帳と同じディレクトリに `standards/rust-toolchain.toml` を用意する。`-p` で対象、`--file` でファイルを選べる。ファイルがない場合は雛形全体を作成する。既存ファイルに指定キーがない場合はエラーになる。
+
+### What changes? / 変更される範囲
+
+With `key`, only the selected string value in an existing TOML file is replaced. Its quotes may change. Comments, spacing and line endings outside that value stay intact. Sync never regenerates `Cargo.lock` automatically. Use `--locked` in Cargo checks to prevent implicit lockfile updates.
+
+`key` を指定すると、既存の TOML では対象の文字列だけを書き換える。引用符は変わることがあるが、値の外側のコメント、空白、改行は保持する。同期時に `Cargo.lock` を自動再生成することはない。検査で Cargo による暗黙の更新も防ぐには `--locked` を指定する。
 
 ## SSH / リモートの作業ツリー
 
