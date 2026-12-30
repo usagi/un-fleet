@@ -1,3 +1,21 @@
+# 0.3.0
+
+- Replace the remote worker and command execution with local filesystem access and native SFTP. Only the operator installs the CLI.
+- Replace status, sync, doctor and check with audit, deliver and report. Schema 2 requires a reference version and new opt-in delivery permissions.
+- Verify versioned copies independently of project settings. Report exact matches, custom settings, exceptions, differences and inspection errors in JSON.
+
+- リモートワーカーとコマンド実行を廃止。ローカルと SFTP で調査し、手元だけに導入する。
+- 操作を audit・deliver・report に変更。台帳は schema 2 で正本の版を指定し、配布許可を改めて設定する。
+- 写しと製品側の設定を別々に照合する。完全一致、独自設定、例外、差分、調査エラーを JSON で確認できる。
+
+```sh
+cargo install un-fleet --version '=0.3.0' --locked
+```
+
+Keep the old inventory. Migrate a copy to schema 2 and start with `audit`. Delivery requires both `receive = true` and `--apply`. [English manual](https://github.com/usagi/un-fleet/blob/0.3.0/docs/manual.en.md)
+
+旧台帳を残し、複製を schema 2 に移行して `audit` から始める。配布には `receive = true` と `--apply` の両方が必要。[日本語マニュアル](https://github.com/usagi/un-fleet/blob/0.3.0/docs/manual.ja.md)
+
 # 0.2.0
 
 Run `un-fleet doctor` before rolling a Rust version out to independent Git repositories. It checks each checkout locally or over SSH.

@@ -1,83 +1,64 @@
 # un-fleet の使い方
 
-1. [例](../examples/basic/fleet.toml)のディレクトリを作業用にコピーする。repos/alpha に自分の 初回コミット済みの Git リポジトリを用意し、台帳のブランチ名を合わせる。
-2. コピー先で `un-fleet status` を実行する。`un-fleet sync` でも書き込み前の計画を確認できる。
-3. 変更を許可する項目だけ enabled = true にする。作業ツリーがクリーンな状態で `un-fleet sync --apply`、続いて `un-fleet check` を実行し、未追跡の新規ファイルも含めて内容を確認する。
+1. [台帳と正本の例](../examples/basic/)を作業用にコピーし、その中に空の `repos/alpha` を作る。以下はそのコピーで実行する。
+2. `un-fleet audit` で差分を確認し、`un-fleet deliver -p alpha` で配布を予行する。初回はファイルがないため、どちらも終了コード 1 になる。
+3. `un-fleet deliver -p alpha --apply` で写しを作る。担当者が写しを確認し、自分で設定を取り込んだ後に `un-fleet report` を実行する。
 
-tool.toml がない場合の表示例
+配布直後に再調査すると、未反映を次のように確認できる。
 
 ```text
-[alpha] audit only
-  create tool.toml
-ok=0 drift=1 skipped=0 failed=0
+[alpha] settings=Drift delivery=Verified
+ok=0 attention=1 error=0
 ```
-
-今後、コマンドのオプションや台帳の書式が変わる可能性がある。更新前に変更履歴を確認し、更新後はまず `status` で差分を確かめる。
-
-## コマンド
-
-|操作|動作|
-|---|---|
-|`doctor`|設定した対象で同期予定の Rust 環境と現在の改行を診断|
-|`status`|台帳とファイルの差分を確認。作業中でも利用できる|
-|`sync`|有効な対象に差分があれば Git の状態も検査。書き込みはしない|
-|`sync --apply`|直前に再検査し、変更後の内容を照合|
-|`check`|指定ブランチで台帳の検査コマンドを実行。同期は行わない|
-
-台帳はカレントディレクトリの `fleet.toml`。別の場所なら `-c path/to/fleet.toml` で指定する。全件が監査専用の場合、check は保留になる。同期予定の一覧にはファイル名とキー名を表示し、設定値は表示しない。検査コマンドや構文エラーの出力には作業内容が含まれ得る。
-
-## 同期前の診断（0.2.0）
-
-台帳のコピーで試す。Rust の診断には、非対話 SSH でも接続先の PATH に `rustup` が必要。`ssh_worker` は CLI の場所だけを指定する。0.1.0 は新項目を受け付けない。対象の `[[projects]]` 内に必要な行だけを追加する。
-
-```toml
-rust_targets = ["wasm32-wasip1"]
-require_lf = true
-```
-
-- `un-fleet doctor` は監査専用の対象も調べる。両項目が無効ならスキップする。有効なプロジェクトでは `sync` と `sync --apply` も同じ診断を行う。不足があればその対象の書き込みを保留し、次へ進む。終了コードは全件成功が 0、不足またはスキップが 1、実行エラーが 2。`status` と `check` は従来どおり独立している。
-- `rust_targets = []` でもホストと同期後の `rust-toolchain.toml` にある components・targets を rustup の導入済み一覧と照合する。配列には追加ターゲットを書く。`--file` でこのファイルを外すと現行の指定を使う。自動導入はしない。実行ランナー、リンカー、ビルドの成否は別途 `check` で確かめる。
-- `require_lf` は現在 Git が追跡する .rs、.toml、Cargo.lock の有効な属性に `eol=lf` があり、インデックスと作業ファイルが LF または改行なしであることを求める。未追跡や新規作成予定のファイルは対象外。改行は変換しない。
-- SSH では同じ版の相手側で診断する。`doctor` が送るテンプレートは Rust 診断で選択された rust-toolchain.toml のみ。
-
-## SSH 先を追加する
-
-クライアントに OpenSSH、接続先に Git と同じ版の un-fleet を用意する。通常の SSH でホスト鍵を確認し、対話なしで認証できるようにする。ユーザー、ポート、鍵は OpenSSH の設定で管理する。台帳には次の例のように接続先の別名だけを書く。
-
-```toml
-[[projects]]
-name = "demo-linux"
-ssh = "lab"
-path = "projects/demo"
-branch = "main"
-enabled = false
-```
-
-```sh
-ssh lab un-fleet --version
-un-fleet status -p demo-linux
-un-fleet sync -p demo-linux
-```
-
-- 版の確認に失敗したら、非対話 SSH の PATH で un-fleet を実行できるかを確かめる。PATH 外なら projects の同じ項目に `ssh_worker = ".cargo/bin/un-fleet"` を追加できる。ログイン先からの相対パスで、半角英数字・ドット・下線・ハイフンのディレクトリ名と末尾の `/un-fleet` を指定する。検査コマンドの PATH は変わらない。常駐プロセスやリモートの台帳は不要。必要なら `--ssh-config path/to/config` で OpenSSH の設定ファイルを指定できる。
-- ssh は半角英数字で始まり、以降は半角英数字とドット、ハイフン、下線のみ。path は SSH 開始ディレクトリからの相対パス。ローカル用の root は適用されない。絶対パス、親参照、リンクは使わない。対象の clone はあらかじめ用意し、同じ場所を複数の別名で登録しない。
-- 監査でも選択した雛形の全文が送られる。秘密を含めない。check では対象の検査コマンドが相手のユーザー権限で動く。要求は JSON で最大 16 MiB。信頼する端末間だけで使い、worker-v1 を制限シェルとして公開しない。
-- 反映する場合は enabled を true にし、再度 sync を確認してから `un-fleet sync --apply -p demo-linux`、`un-fleet check -p demo-linux` の順で実行する。接続失敗時は終了コード 2。自動再送しない。反映中に切断したら再接続後に status と相手側の git status を確認する。
-
-`sync` は `Cargo.lock` を自動再生成しない。台帳でファイル自体を同期対象に指定した場合は全文置換の対象になる。`check` で実行する Cargo コマンドが暗黙に更新するのを防ぐには `--locked` を指定する。
 
 ## よくある質問
 
-- **一部だけ試せる？** `-p alpha --file tool.toml` で絞れる。どちらも複数指定可。check はプロジェクト単位。
-- **独自設定は残る？** key を指定した既存ファイルは対象の文字列だけを更新する。引用符が変わることはあるが、値の外側のコメント、空白、改行はそのまま残る。キーの欠落や型違いは停止。ファイル自体がない場合は雛形をコピーする。key 省略時は改行を含め全文を同期する。
-- **途中で失敗したら？** 他のリポジトリの処理は継続する。反映済みの変更は残る。status と Git の差分を確認し、必要な変更を整理してから再実行する。
+- **製品側の設定は変わる？** 変わらない。配布先は対象直下の `.local/fleet/<SHA256>/files/`。既存ファイルは上書きしない。担当者は製品固有の設定を残して必要な差分を取り込み、整形・ビルド・試験を行う。
+- **手元と接続先の版を揃える？** 接続先に un-fleet は不要。SSH の SFTP サブシステムを使う。シェル、Git、Cargo は呼び出さない。
+- **配布が途中で止まったら？** `audit` で確認する。完了印がなく、既存の写しがすべて一致する場合は再実行で不足分を補える。部分書き込みや内容の衝突は自動修復しない。現状を保全して担当者と調べる。
 
-<details><summary>台帳・終了コード・安全上の注意</summary>
+<details><summary>台帳と旧版からの移行</summary>
 
-schema は 1。root と standards は台帳の位置を基準に解決。path は root 配下の相対パスで区切りは /。files の name は各リポジトリ直下の UTF-8 ファイル名。1ファイルにつき1規則。key は英数字、ハイフン、下線の識別子をドットで連結する。
+`-c path/to/fleet.toml` で台帳を指定する。既定は現在のディレクトリの fleet.toml。`-p NAME` は複数指定できる。
 
-終了コードは 0 が成功、1 が差分または保留、2 がエラー。check は有効な指定ブランチで checks の引数列を順次実行し、最初の失敗で次のプロジェクトへ進む。プロジェクト側の checks は共通設定を置換する。例の検査は Git 状態の表示のみ。必要なビルドや試験を設定する。
+旧版と別の台帳を作り、`schema = 2` と正本の版を表す文字列 `version` を指定する。台帳基準の `root`、`standards` と `[[files]]` の name、任意の key を引き継ぐ。正本は直下の UTF-8 ファイルを1～64件、各1 MiB 以下。key はドット区切りの単純な TOML 文字列キー。比較にだけ使い、写しにはファイル全体が含まれる。秘密を含めない。
 
-反映はファイル単位で、全体のロールバックはない。同時編集を避ける。未追跡・無視対象の既存ファイル、リンクや別ブランチへの変更は拒否する。check は同期後の未コミット状態でも実行できる。検査対象のコードとコマンドを事前に確認する。
+`[[projects]]` には name と root からの相対 path を書く。区切りは /。旧 enabled、branch、checks、ssh、ssh_worker、require_lf、rust_targets は削除する。配布先だけ明示的に `receive = true` とする。省略時は調査専用。任意で `exceptions = { "tool.toml" = "組み込み機向けに版を固定" }` のように理由を登録する。対象名の誤り、重複、旧台帳は処理開始前に拒否する。
+
+</details>
+
+<details><summary>SFTP の接続設定</summary>
+
+例の末尾に次の項目を追加し、実際の接続情報に直す。
+
+```toml
+[hosts.lab]
+address = "lab.example.org"
+user = "developer"
+port = 22
+identity = "~/.ssh/id_ed25519"
+known_hosts = "~/.ssh/known_hosts"
+
+[[projects]]
+name = "beta"
+host = "lab"
+path = "projects/beta"
+receive = false
+```
+
+接続先の path は SFTP 開始ディレクトリ基準。鍵と既知ホスト一覧は手元の台帳基準で、~/ は手元のホームを表す。信頼できる経路で照合済みのホスト鍵を使う。address（標準外ポートなら [address]:port）で照合する。鍵が未知・不一致なら停止する。直接接続とパスフレーズなしの Ed25519 鍵を想定する。OpenSSH 設定の自動継承、踏み台、パスワード、鍵の自動登録はない。既存の鍵の保護は弱めない。
+
+</details>
+
+<details><summary>判定・JSON・書き込み範囲</summary>
+
+`audit` はファイル別、`report` は製品別に再調査する。`--json` はどちらも同じ詳細を出す。出力 schema 1 の projects には host、alignment、delivery、receive、files、必要なら error が入る。正本・実ファイルの SHA256 と例外理由は出力する。ファイル本文は含めない。台帳、報告、エラーは内部で扱う。
+
+- exact はバイト一致。custom は指定キーが一致し、他の部分に差がある。コメント・改行だけでも該当する。
+- drift は欠落または不一致。登録された差だけなら exception。invalid は TOML 不正・キー欠落・型違い。unknown は未確認。調査エラーを一致と扱わない。
+- absent は今回の版の写しなし。incomplete は完了印なし。delivered は今回作成、verified は既存の写しを照合済み。配布済みでも担当者の試験結果は推定しない。
+- 調査は正常 0、drift・invalid・incomplete は 1。配布は完了または既に検証済みなら 0、予行で作成が必要または配布無効なら 1。いずれも処理エラーは 2 を優先し、他の対象は続ける。台帳不正時は標準エラーで終了する。
+
+版とファイル名・比較キー・内容ハッシュを含む manifest.json の SHA256 が配布ディレクトリ名になる。各ファイルを排他的に新規作成し、読み戻して最後に manifest.json を置く。古い版は残す。配布前に .local を Git・梱包の対象外にする。信頼するディレクトリだけを使い、リンク、同時配布、処理中のパス差し替えを避ける。トランザクションや電子署名の機能はない。
 
 </details>
