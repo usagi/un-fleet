@@ -1,0 +1,64 @@
+# Using un-fleet
+
+1. Copy the [example directory](../examples/basic/fleet.toml) outside the source tree. Supply a Git checkout with an initial commit in repos/alpha and set the expected branch.
+2. Run `un-fleet status` from the copy. Preview the same plan with `un-fleet sync`.
+3. Set enabled = true for approved projects only. With clean checkouts, run `un-fleet sync --apply`, then `un-fleet check`. Review changes including untracked files.
+
+Example with no tool.toml
+
+```text
+[alpha] audit only
+  create tool.toml
+ok=0 drift=1 skipped=0 failed=0
+```
+
+## Commands
+
+|Command|Effect|
+|---|---|
+|`status`|Compare text even on a dirty checkout|
+|`sync`|Preview changes and check Git eligibility for enabled projects with drift|
+|`sync --apply`|Recheck, write and verify the selected files|
+|`check`|Run configured commands on the specified branch without syncing|
+
+The default inventory is `fleet.toml` in the current directory. Override it with `-c path/to/fleet.toml`. With only audit projects, all checks are skipped. Plans list file and key names without values. Command output and parse diagnostics may include private content.
+
+## Add an SSH checkout
+
+Install OpenSSH on the client and Git plus the same un-fleet version on the remote. Verify the host key and configure non-interactive authentication first. Keep usernames, ports and identities in OpenSSH configuration.
+
+```toml
+[[projects]]
+name = "demo-linux"
+ssh = "lab"
+path = "projects/demo"
+branch = "main"
+enabled = false
+```
+
+```sh
+ssh lab un-fleet --version
+un-fleet status -p demo-linux
+un-fleet sync -p demo-linux
+```
+
+- Check that un-fleet is on the non-interactive PATH. If needed, add `ssh_worker = ".cargo/bin/un-fleet"` to that project. Use a login-relative path ending in `/un-fleet` with ASCII letters, digits, dots, underscores and hyphens in directory names. This does not adjust PATH for checks. No daemon or remote inventory is required. Use `--ssh-config path/to/config` to supply a client configuration.
+- Use a host alias beginning with an ASCII letter or digit. Remaining characters may also include dots, hyphens and underscores. Paths start at the SSH login directory, independent of the local root. Pre-clone the checkout. Avoid absolute paths, parent traversal, links and duplicate aliases for the same checkout.
+- Even status sends complete selected templates. Keep secrets out. Check sends the selected commands to run as the remote user. Requests are limited to 16 MiB of JSON. Use trusted endpoints only. Never expose worker-v1 as a restricted shell.
+- To enable writes set enabled to true, preview again, then run `un-fleet sync --apply -p demo-linux` and `un-fleet check -p demo-linux`. SSH errors exit 2 without automatic retry. After an interrupted apply, inspect status and remote Git changes before retrying.
+
+## FAQ
+
+- **Can I limit scope?** Use `-p alpha --file tool.toml`. Both flags repeat. Checks accept project filters only.
+- **Are local settings preserved?** A key updates one existing TOML string. A missing key or wrong type fails. Missing files receive the full template. Omitting key synchronizes the entire text including line endings.
+- **What if a project fails?** Other projects continue. Inspect status and Git changes before retrying. Writes already completed remain in place.
+
+<details><summary>Inventory, exit codes and safety</summary>
+
+Use schema 1. root and standards resolve relative to the inventory. Project paths use / under root. Each rule covers one UTF-8 file at the repository root. Use one rule per file. Keys are dot-separated names using ASCII letters, digits, underscores and hyphens.
+
+Exit 0 means success, 1 drift or skipped work, 2 error. On the configured branch, check runs argument vectors sequentially until a failure, then continues with the next enabled checkout. Per-project checks replace shared checks. The sample only shows Git status. Configure real builds and tests as needed.
+
+Writes are per file without a global rollback. Avoid concurrent edits. Existing untracked or ignored targets, links and unexpected branches block updates. Checks allow uncommitted changes after a sync. Review commands and checkout code before running checks.
+
+</details>

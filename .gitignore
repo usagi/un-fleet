@@ -1,0 +1,4 @@
+/target/
+/.local/
+/fleet.toml
+/examples/basic/repos/
