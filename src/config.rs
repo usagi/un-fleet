@@ -1,56 +1,79 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
-	collections::HashSet,
+	collections::{BTreeMap, HashSet},
 	fs,
 	path::{Path, PathBuf},
 };
+
+pub const LIMIT: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fleet {
 	schema: u32,
-	root: PathBuf,
-	standards: PathBuf,
+	pub version: String,
+	pub root: PathBuf,
+	pub standards: PathBuf,
+	#[serde(default)]
+	pub hosts: BTreeMap<String, Host>,
 	pub files: Vec<Rule>,
 	pub projects: Vec<Project>,
-	#[serde(default)]
-	pub checks: Vec<Vec<String>>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Project {
-	pub name: String,
-	path: String,
-	#[serde(skip_serializing)]
-	pub ssh: Option<String>,
-	#[serde(skip_serializing)]
-	pub ssh_worker: Option<String>,
-	#[serde(default)]
-	pub enabled: bool,
-	pub branch: Option<String>,
-	pub checks: Option<Vec<Vec<String>>>,
-	pub rust_targets: Option<Vec<String>>,
-	#[serde(default)]
-	pub require_lf: bool,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Host {
+	pub address: String,
+	pub user: String,
+	pub port: Option<u16>,
+	pub identity: PathBuf,
+	pub known_hosts: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+	pub name: String,
+	pub path: String,
+	pub host: Option<String>,
+	#[serde(default)]
+	pub receive: bool,
+	#[serde(default)]
+	pub exceptions: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
 	pub name: String,
 	pub key: Option<String>,
 	#[serde(skip)]
-	pub source: String,
+	pub source: Vec<u8>,
+	#[serde(skip_deserializing)]
+	pub sha256: String,
 }
 
-// Keep the portable file set small. A rule can only target a root file.
+pub fn digest(bytes: &[u8]) -> String {
+	format!("{:x}", Sha256::digest(bytes))
+}
+pub fn value(bytes: &[u8], key: &str) -> Result<String> {
+	let doc = std::str::from_utf8(bytes)?.parse::<toml_edit::Document<String>>()?;
+	let mut item = doc.as_item();
+	for part in key.split('.') {
+		item = item.get(part).context("missing TOML field")?;
+	}
+	Ok(item.as_str().context("expected a string")?.to_owned())
+}
+
 fn component(s: &str) -> bool {
-	let stem = s.split('.').next().unwrap_or_default().to_ascii_lowercase();
+	let stem = s.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
 	!s.is_empty()
+		&& s.len() <= 200
+		&& !s.starts_with(' ')
 		&& !s.ends_with(['.', ' '])
-		&& !s.eq_ignore_ascii_case(".git")
+		&& ![".git", ".local"].iter().any(|x| s.eq_ignore_ascii_case(x))
 		&& !s.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
 		&& !s.chars().any(char::is_control)
 		&& !matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
@@ -67,107 +90,90 @@ pub fn plain(meta: &fs::Metadata) -> bool {
 	}
 	!meta.is_symlink()
 }
-impl Project {
-	pub fn validate(&self) -> Result<()> {
-		ensure!(
-			!self.name.trim().is_empty() && !self.name.chars().any(char::is_control),
-			"invalid project name"
-		);
-		ensure!(self.path.split('/').all(component), "unsafe path: {}", self.path);
-		if self.enabled {
-			ensure!(
-				self.branch.as_ref().is_some_and(|b| !b.trim().is_empty()),
-				"{} needs an explicit branch",
-				self.name
-			);
-		}
-		if let Some(worker) = &self.ssh_worker {
-			ensure!(
-				self.ssh.is_some()
-					&& worker.ends_with("/un-fleet")
-					&& worker.split('/').all(|part| component(part)
-						&& !part.starts_with('-')
-						&& part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))),
-				"ssh_worker requires ssh and a safe login-relative path ending in /un-fleet"
-			);
-		}
-		if let Some(host) = &self.ssh {
-			ensure!(
-				host.starts_with(|c: char| c.is_ascii_alphanumeric())
-					&& host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
-				"invalid SSH alias: {host}"
-			);
-		}
-		Ok(())
-	}
+
+fn label(s: &str) -> bool {
+	!s.trim().is_empty() && s.len() <= 200 && !s.chars().any(char::is_control)
 }
-impl Rule {
-	pub fn validate_name(name: &str) -> Result<()> {
-		ensure!(component(name), "unsafe file: {name}");
-		Ok(())
+fn resolve(base: &Path, path: &Path) -> Result<PathBuf> {
+	if let Ok(rest) = path.strip_prefix("~") {
+		return Ok(std::env::home_dir().context("no home directory")?.join(rest));
 	}
-	pub fn validate_key(&self) -> Result<()> {
-		if let Some(key) = &self.key {
-			ensure!(
-				key.split('.')
-					.all(|k| !k.is_empty() && k.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))),
-				"invalid TOML key"
-			);
-			crate::sync::string_value(&self.source, key)?;
-		}
-		Ok(())
-	}
+	Ok(base.join(path))
 }
 impl Fleet {
 	pub fn load(path: &Path) -> Result<Self> {
-		let path = path.canonicalize().with_context(|| format!("open {}", path.display()))?;
-		let base = path.parent().context("missing config directory")?;
-		let mut f: Self = toml_edit::de::from_str(&fs::read_to_string(&path)?)?;
+		let path = path.canonicalize().context("cannot locate inventory")?;
+		let base = path.parent().context("no inventory directory")?;
+		let text = fs::read_to_string(path.as_path())?;
+		let doc = text.parse::<toml_edit::Document<String>>()?;
 		ensure!(
-			f.schema == 1 && !f.files.is_empty() && !f.projects.is_empty(),
-			"expected schema 1, files and projects"
+			doc.get("schema").and_then(|v| v.as_integer()) == Some(2),
+			"expected schema 2; migrate a copy of the inventory (see manual)"
+		);
+		let mut f: Self = toml_edit::de::from_str(&text)?;
+		ensure!(
+			label(&f.version) && (1..=64).contains(&f.files.len()) && !f.projects.is_empty(),
+			"expected version, 1–64 files and projects"
 		);
 		f.root = base.join(&f.root);
-		f.standards = base.join(&f.standards).canonicalize().context("standards directory")?;
+		f.standards = base.join(&f.standards).canonicalize()?;
+		for (alias, h) in &mut f.hosts {
+			ensure!(
+				label(alias) && label(&h.user) && label(&h.address) && h.port != Some(0),
+				"invalid host"
+			);
+			h.identity = resolve(base, &h.identity)?;
+			h.known_hosts = resolve(base, &h.known_hosts)?;
+		}
 		let mut names = HashSet::new();
+		f.files.sort_by(|a, b| a.name.cmp(&b.name));
+		for rule in &mut f.files {
+			ensure!(
+				component(&rule.name) && names.insert(rule.name.to_lowercase()),
+				"invalid or duplicate file: {:?}",
+				rule.name
+			);
+			let p = f.standards.join(&rule.name);
+			rule.source = crate::store::read_local(&p)?.with_context(|| format!("missing standard {}", rule.name))?;
+			ensure!(std::str::from_utf8(&rule.source).is_ok(), "expected UTF-8 standard");
+			rule.sha256 = digest(&rule.source);
+			if let Some(k) = &rule.key {
+				ensure!(
+					k.split('.')
+						.all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')),
+					"invalid TOML key"
+				);
+				ensure!(value(&rule.source, k).is_ok(), "invalid standard or missing string key {k}");
+			}
+		}
+		let mut projects = HashSet::new();
 		let mut paths = HashSet::new();
 		for p in &f.projects {
-			p.validate()?;
-			ensure!(names.insert(p.name.to_lowercase()), "duplicate project name: {}", p.name);
 			ensure!(
-				paths.insert((p.ssh.as_deref().unwrap_or_default().to_ascii_lowercase(), p.path.to_lowercase())),
-				"duplicate path: {}",
-				p.path
+				label(&p.name) && projects.insert(p.name.to_lowercase()),
+				"invalid or duplicate project name"
 			);
-		}
-		for cmd in f.checks.iter().chain(f.projects.iter().filter_map(|p| p.checks.as_ref()).flatten()) {
-			ensure!(cmd.first().is_some_and(|s| !s.trim().is_empty()), "empty command")
-		}
-		let mut files = HashSet::new();
-		for rule in &mut f.files {
-			ensure!(files.insert(rule.name.to_lowercase()), "unsafe or duplicate file: {}", rule.name);
-			Rule::validate_name(&rule.name)?;
-			let file = f.standards.join(&rule.name);
-			let meta = file.symlink_metadata().with_context(|| format!("inspect {}", file.display()))?;
-			ensure!(plain(&meta) && meta.is_file(), "unsafe source: {}", file.display());
-			rule.source = fs::read_to_string(file)?;
-			rule.validate_key()?;
+			ensure!(p.path.split('/').all(component), "unsafe project path: {:?}", p.path);
+			let endpoint = if let Some(alias) = &p.host {
+				let h = f.hosts.get(alias).context("unknown host alias")?;
+				Some((h.address.to_lowercase(), h.port.unwrap_or(22), &h.user))
+			} else {
+				None
+			};
+			ensure!(paths.insert((endpoint, p.path.to_lowercase())), "duplicate project path");
+			ensure!(
+				p.exceptions
+					.iter()
+					.all(|(file, reason)| f.files.iter().any(|rule| rule.name == *file) && label(reason)),
+				"invalid exception"
+			);
 		}
 		Ok(f)
 	}
-	pub fn checkout(&self, p: &Project) -> Result<PathBuf> {
-		let dir = checkout(self.root.canonicalize().context("project root")?, p)?;
-		ensure!(!self.standards.starts_with(&dir), "repository contains the standards source");
-		Ok(dir)
+	pub fn manifest(&self) -> Result<Vec<u8>> {
+		let mut data = serde_json::to_vec_pretty(&serde_json::json!({"schema":self.schema,"version":self.version,"files":self.files}))?;
+		data.push(b'\n');
+		ensure!(data.len() <= LIMIT as usize, "manifest too large");
+		Ok(data)
 	}
-}
-pub fn checkout(mut dir: PathBuf, p: &Project) -> Result<PathBuf> {
-	for segment in p.path.split('/') {
-		dir.push(segment);
-		let meta = dir.symlink_metadata().with_context(|| format!("inspect {}", dir.display()))?;
-		ensure!(plain(&meta) && meta.is_dir(), "not a plain directory: {}", dir.display());
-	}
-	let git = dir.join(".git").symlink_metadata().context("not a Git checkout")?;
-	ensure!(plain(&git) && (git.is_dir() || git.is_file()), "unsafe .git");
-	Ok(dir)
 }

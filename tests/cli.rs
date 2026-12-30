@@ -1,346 +1,212 @@
+use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 use tempfile::TempDir;
-const BASE: &str = r#"schema = 1
-root = "repos"
-standards = "rules"
-checks = [["git","rev-parse","--show-toplevel"]]
-[[files]]
-name = "version.toml"
-key = "tool.channel"
-[[files]]
-name = "style.txt"
-[[projects]]
-name = "one"
-path = "one"
-enabled = true
-branch = "main"
-"#;
-const OLD: &str = "[tool]\nchannel = 'v1' # keep\ntargets = ['local']\n";
-fn git(dir: &Path, args: &[&str]) {
-	let out = Command::new("git")
-		.current_dir(dir)
-		.args([
-			"-c",
-			"user.name=Test",
-			"-c",
-			"user.email=test@example.invalid",
-			"-c",
-			"commit.gpgsign=false",
-			"-c",
-			"core.hooksPath=.git/no-hooks",
-		])
-		.args(args)
-		.output()
-		.unwrap();
-	assert!(out.status.success(), "{:?}", out);
-}
+const BASE: &str = include_str!("../examples/basic/fleet.toml");
+const TOOL: &str = include_str!("../examples/basic/standards/tool.toml");
+const CUSTOM: &str = "[build]\nchannel='demo-2' # private\nextra = 32\n";
+
 fn fixture(cfg: &str) -> TempDir {
 	let t = tempfile::tempdir().unwrap();
 	let root = t.path();
 	fs::write(root.join("fleet.toml"), cfg).unwrap();
-	fs::create_dir(root.join("rules")).unwrap();
-	fs::write(root.join("rules/version.toml"), "[tool]\nchannel = 'v2'\n").unwrap();
-	fs::write(root.join("rules/style.txt"), "shared\n").unwrap();
-	for name in ["one", "two"] {
-		let p = root.join("repos").join(name);
-		fs::create_dir_all(&p).unwrap();
-		git(&p, &["init", "-b", "main"]);
-		fs::write(p.join("version.toml"), OLD).unwrap();
-		fs::write(p.join(".gitignore"), "ignored.txt\n").unwrap();
-		git(&p, &["add", "version.toml", ".gitignore"]);
-		git(&p, &["commit", "-m", "fixture"]);
-	}
+	fs::create_dir(root.join("standards")).unwrap();
+	fs::write(root.join("standards/tool.toml"), TOOL).unwrap();
+	fs::create_dir_all(root.join("repos/alpha")).unwrap();
 	t
 }
-fn run(t: &TempDir, args: &[&str], code: i32) -> String {
-	let r = Command::new(env!("CARGO_BIN_EXE_un-fleet"))
+fn invoke(t: &TempDir, args: &[&str], code: i32) -> String {
+	let out = Command::new(env!("CARGO_BIN_EXE_un-fleet"))
+		.env("PATH", t.path().join("no-programs"))
 		.current_dir(t.path())
 		.args(args)
 		.output()
 		.unwrap();
-	assert_eq!(r.status.code(), Some(code), "{r:?}");
-	format!("{}{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr))
+	assert_eq!(out.status.code(), Some(code), "{out:?}");
+	String::from_utf8(out.stdout).unwrap()
 }
+fn json(t: &TempDir, action: &str, code: i32) -> Value {
+	let mut args = vec!["--json"];
+	args.extend(action.split_whitespace());
+	let output = invoke(t, &args, code);
+	assert!(!output.contains("private"));
+	serde_json::from_str(&output).unwrap()
+}
+fn copy_path(t: &TempDir, j: &Value) -> std::path::PathBuf {
+	t.path()
+		.join("repos/alpha/.local/fleet")
+		.join(j["manifest_sha256"].as_str().unwrap())
+}
+fn write_tool(t: &TempDir, b: impl AsRef<[u8]>) {
+	fs::write(t.path().join("repos/alpha/tool.toml"), b).unwrap()
+}
+fn apply(t: &TempDir) -> std::path::PathBuf {
+	copy_path(t, &json(t, "deliver --apply", 0))
+}
+
 #[test]
-fn preview_apply_and_repeat() {
+fn read_only_and_preview_do_not_create_directories() {
 	let t = fixture(BASE);
-	let p = t.path().join("repos/one");
-	for cmd in ["status", "sync"] {
-		assert!(run(&t, &[cmd], 1).contains("drift=1"));
-		assert_eq!(fs::read_to_string(p.join("version.toml")).unwrap(), OLD);
-		assert!(!p.join("style.txt").exists());
+	for a in ["audit", "report", "deliver"] {
+		let r = json(&t, a, 1);
+		assert_eq!(r["projects"][0]["files"]["tool.toml"]["state"], "missing");
+		assert_eq!(r["projects"][0]["delivery"], "absent");
 	}
-	run(&t, &["sync", "--apply"], 0);
-	assert_eq!(fs::read_to_string(p.join("version.toml")).unwrap(), OLD.replace("'v1'", "\"v2\""));
-	assert_eq!(fs::read_to_string(p.join("style.txt")).unwrap(), "shared\n");
-	assert!(run(&t, &["sync", "--apply"], 0).contains("aligned"));
-	run(&t, &["status"], 0);
+	assert!(!t.path().join("repos/alpha/.local").exists());
 }
 #[test]
-fn disabled_is_read_only() {
-	let t = fixture(&BASE.replace("enabled = true", ""));
-	run(&t, &["sync", "--apply"], 1);
-	assert!(run(&t, &["check"], 1).contains("skipped=1"));
-	assert!(!t.path().join("repos/one/style.txt").exists());
-}
-#[test]
-fn multiple_repositories_and_filter() {
-	let t = fixture(&format!(
-		"{BASE}\n[[projects]]\nname='two'\npath='two'\nenabled=true\nbranch='main'\n"
-	));
-	run(&t, &["sync", "--apply", "-p", "one", "-p", "absent"], 2);
-	assert!(!t.path().join("repos/one/style.txt").exists());
-	run(&t, &["sync", "--apply", "-p", "two"], 0);
-	assert!(!t.path().join("repos/one/style.txt").exists());
-	assert!(t.path().join("repos/two/style.txt").exists());
-	run(&t, &["sync", "--apply"], 0);
-	run(&t, &["status"], 0);
-}
-#[test]
-fn checks_continue_after_failure() {
-	let t = fixture(&format!(
-		"{BASE}checks=[['git','rev-parse','--verify','missing']]\n[[projects]]\nname='two'\npath='two'\nenabled=true\nbranch='main'\n"
-	));
-	assert!(run(&t, &["check"], 2).contains("ok=1 drift=0 skipped=0 failed=1"));
-}
-#[test]
-fn held_on_changes_branch_and_ignored_targets() {
+fn delivery_is_not_adoption() {
 	let t = fixture(BASE);
-	let p = t.path().join("repos/one");
-	fs::write(p.join("user"), "mine").unwrap();
-	assert!(run(&t, &["sync", "--apply"], 2).contains("dirty"));
-	git(&p, &["checkout", "-b", "other"]);
-	assert!(run(&t, &["check"], 2).contains("unexpected branch"));
-	assert!(run(&t, &["sync", "--apply"], 2).contains("unexpected branch"));
-	assert_eq!(fs::read_to_string(p.join("version.toml")).unwrap(), OLD);
-	let t = fixture(&BASE.replace("style.txt", "ignored.txt"));
-	fs::write(t.path().join("rules/ignored.txt"), "new").unwrap();
-	run(&t, &["sync", "--apply"], 2);
-	assert_eq!(fs::read_to_string(t.path().join("repos/one/version.toml")).unwrap(), OLD);
+	let old = "[build]\nchannel='v1' # private\n";
+	write_tool(&t, old);
+	let dir = apply(&t);
+	assert_eq!(fs::read_to_string(dir.join("files/tool.toml")).unwrap(), TOOL);
+	let m = fs::read_to_string(dir.join("manifest.json")).unwrap();
+	assert!(!m.contains("private") && !m.contains("alpha"));
+	assert_eq!(fs::read_to_string(t.path().join("repos/alpha/tool.toml")).unwrap(), old);
+	let r = json(&t, "deliver --apply", 0);
+	assert_eq!(r["projects"][0]["delivery"], "verified");
+	assert_eq!(json(&t, "audit", 1)["projects"][0]["alignment"], "drift");
+	write_tool(&t, CUSTOM);
+	assert_eq!(json(&t, "report", 0)["projects"][0]["alignment"], "custom");
+	write_tool(&t, TOOL);
+	assert_eq!(json(&t, "report", 0)["projects"][0]["alignment"], "exact");
 }
 #[test]
-fn reject_invalid_rules_and_paths() {
-	let t = fixture(BASE);
+fn disabled_never_receives() {
+	let t = fixture(&BASE.replace("receive = true", ""));
+	let j = json(&t, "deliver --apply", 1);
+	assert_eq!(j["projects"][0]["receive"], false);
+	assert!(!t.path().join("repos/alpha/.local").exists());
+}
+#[test]
+fn explicit_exception_does_not_mask_invalid_toml() {
+	let t = fixture(&format!("{BASE}\nexceptions={{'tool.toml'='platform-specific'}}"));
+	assert_eq!(json(&t, "report", 0)["projects"][0]["alignment"], "exception");
+	for invalid in ["[bad", "[build]\nchannel=42", "[build]\nx=1"] {
+		write_tool(&t, invalid);
+		assert_eq!(json(&t, "report", 1)["projects"][0]["alignment"], "invalid");
+	}
+}
+#[test]
+fn filenames_and_versions_cannot_redirect_delivery() {
+	for name in ["../tool.toml", "X:foo", "NUl.txt", ".GIT", ".local", "..", "aux ", "a/b", "a\\\\b"] {
+		let t = fixture(&BASE.replace("tool.toml", name));
+		invoke(&t, &["deliver", "--apply"], 2);
+	}
+	for path in ["../alpha", "/.git", "a/../../b", "alpha/.local", "alpha//sub", "C:/Windows"] {
+		let t = fixture(&BASE.replace("path = \"alpha\"", &format!("path = '{path}'")));
+		invoke(&t, &["deliver", "--apply"], 2);
+	}
+	let t = fixture(&BASE.replace("demo-2", "../../outside"));
+	assert_eq!(apply(&t).file_name().unwrap().len(), 64);
+}
+#[test]
+fn old_schema_and_execution_options_fail_closed() {
 	for cfg in [
-		BASE.replace("style.txt", "../outside"),
-		BASE.replace("style.txt", ".git"),
-		BASE.replace("tool.channel", "tool.unknown"),
-		BASE.replace("path = \"one\"", "path = \"../one\""),
-		BASE.replace("enabled", "enable"),
-		format!("{BASE}\n[[projects]]\nname='other'\npath='ONE'"),
+		BASE.replace("schema = 2", "schema = 1"),
+		format!("{BASE}\nchecks=[['echo']]"),
+		format!("{BASE}\nenabled=true"),
+		format!("{BASE}\nssh_worker='tool'"),
 	] {
-		fs::write(t.path().join("fleet.toml"), cfg).unwrap();
-		run(&t, &["sync", "--apply"], 2);
+		let t = fixture(&cfg);
+		invoke(&t, &["deliver", "--apply"], 2);
+		assert!(!t.path().join("repos/alpha/.local").exists());
 	}
-	assert!(!t.path().join("repos/one/style.txt").exists());
+	let t = fixture(BASE);
+	for cmd in ["sync", "worker-v1", "check", "doctor", "status"] {
+		invoke(&t, &[cmd], 2);
+	}
+}
+#[test]
+fn refuse_duplicate_or_unknown_targets_before_writing() {
+	for extra in [
+		"[[projects]]\nname='other'\npath='ALPHA'",
+		"[[projects]]\nname='alpha'\npath='other'",
+		"[[files]]\nname='TOOL.toml'",
+		"host='unknown'",
+		"exceptions={'typo'='reason'}",
+	] {
+		let t = fixture(&format!("{BASE}\n{extra}"));
+		invoke(&t, &["deliver", "--apply"], 2);
+		assert!(!t.path().join("repos/alpha/.local").exists());
+	}
+}
+#[test]
+fn unavailable_project_does_not_mask_other_results() {
+	let t = fixture(&format!("{BASE}\n[[projects]]\nname='beta'\npath='missing'"));
+	let r = json(&t, "deliver --apply", 2);
+	assert_eq!(r["summary"]["error"], 1);
+	assert_eq!(r["summary"]["ok"], 1);
+	assert_eq!(r["projects"][1]["alignment"], "unknown");
+	assert_eq!(json(&t, "deliver -p alpha", 0)["projects"].as_array().unwrap().len(), 1);
+	invoke(&t, &["audit", "-p", "absent"], 2);
+}
+#[test]
+fn altered_or_missing_published_files_are_not_repaired() {
+	for target in ["files/tool.toml", "manifest.json"] {
+		let t = fixture(BASE);
+		let path = apply(&t).join(target);
+		fs::write(&path, b"local").unwrap();
+		json(&t, "deliver --apply", 2);
+		assert_eq!(fs::read(path).unwrap(), b"local");
+	}
+	let t = fixture(BASE);
+	let file = apply(&t).join("files/tool.toml");
+	fs::remove_file(&file).unwrap();
+	json(&t, "deliver --apply", 2);
+	assert!(!file.exists());
+}
+#[test]
+fn only_identical_incomplete_delivery_can_resume() {
+	let t = fixture(BASE);
+	let dir = apply(&t);
+	fs::remove_file(dir.join("manifest.json")).unwrap();
+	assert_eq!(json(&t, "audit", 1)["projects"][0]["delivery"], "incomplete");
+	apply(&t);
+	assert!(dir.join("manifest.json").exists());
+	fs::remove_file(dir.join("manifest.json")).unwrap();
+	fs::write(dir.join("files/tool.toml"), "conflict").unwrap();
+	json(&t, "deliver --apply", 2);
+	assert!(!dir.join("manifest.json").exists());
+}
+#[test]
+fn version_and_content_both_determine_identity() {
+	let t = fixture(BASE);
+	let first = apply(&t);
+	fs::write(t.path().join("fleet.toml"), BASE.replace("demo-2", "demo-3")).unwrap();
+	let second = apply(&t);
+	fs::write(t.path().join("standards/tool.toml"), CUSTOM).unwrap();
+	let third = apply(&t);
+	assert_ne!(first, second);
+	assert_ne!(second, third);
+	assert_eq!(fs::read_to_string(first.join("files/tool.toml")).unwrap(), TOOL);
+}
+#[test]
+fn oversized_input_is_not_a_missing_file() {
+	let t = fixture(BASE);
+	write_tool(&t, vec![0; 1024 * 1024 + 1]);
+	json(&t, "deliver --apply", 2);
+	assert!(!t.path().join("repos/alpha/.local").exists());
+}
+#[test]
+fn no_repository_or_external_binaries_required() {
+	let t = fixture(BASE);
+	assert!(!Path::new(&t.path().join("repos/alpha/.git")).exists());
+	assert!(invoke(&t, &["deliver"], 1).contains("planned"));
+	assert!(invoke(&t, &["deliver", "--apply"], 0).contains("Delivered"));
 }
 #[cfg(unix)]
 #[test]
-fn refuse_symlink() {
-	let t = fixture(BASE);
-	std::os::unix::fs::symlink(t.path().join("rules/style.txt"), t.path().join("repos/one/style.txt")).unwrap();
-	assert!(run(&t, &["sync", "--apply"], 2).contains("non-file"));
-}
-#[test]
-fn no_partial_merge_when_key_missing() {
-	let t = fixture(BASE);
-	fs::write(t.path().join("repos/one/version.toml"), "[other]\n").unwrap();
-	let output = run(&t, &["sync", "--apply"], 2);
-	assert!(output.contains("missing key"), "{output}");
-	assert!(!t.path().join("repos/one/style.txt").exists());
-}
-
-#[test]
-fn version_only() {
-	let t = fixture(BASE);
-	run(&t, &["sync", "--apply", "--file", "typo"], 2);
-	run(&t, &["sync", "--apply", "--file", "version.toml"], 0);
-	run(&t, &["status", "--file", "version.toml"], 0);
-	assert!(!t.path().join("repos/one/style.txt").exists());
-	run(&t, &["check"], 0);
-}
-
-#[test]
-fn replace_without_changing_hard_link_peer() {
-	let t = fixture(BASE);
-	let p = t.path().join("repos/one");
-	let file = p.join("style.txt");
-	let peer = t.path().join("peer");
-	fs::write(&file, "original\n").unwrap();
-	fs::hard_link(&file, &peer).unwrap();
-	git(&p, &["add", "style.txt"]);
-	git(&p, &["commit", "-m", "old style"]);
-	run(&t, &["sync", "--apply", "--file", "style.txt"], 0);
-	assert_eq!(fs::read_to_string(peer).unwrap(), "original\n");
-	assert_eq!(fs::read_to_string(file).unwrap(), "shared\n");
-}
-
-#[test]
-fn patch_version_across_two_checkouts() {
-	let cfg = format!("{BASE}\n[[projects]]\nname='two'\npath='two'\nenabled=true\nbranch='main'\n")
-		.replace("version.toml", "rust-toolchain.toml")
-		.replace("tool.channel", "toolchain.channel");
-	let t = fixture(&cfg);
-	let name = "rust-toolchain.toml";
-	fs::write(t.path().join("rules").join(name), "[toolchain]\nchannel = \"1.100.2\"\n").unwrap();
-	let local = "[toolchain]\r\nchannel = \"1.100.1\" # pinned\r\ntargets = ['example']\r\ncomponents = ['rustfmt']";
-	let p = t.path().join("repos/one");
-	fs::write(p.join(name), local).unwrap();
-	git(&p, &["add", name]);
-	git(&p, &["commit", "-m", "project settings"]);
-	run(&t, &["sync", "--apply", "--file", name], 0);
-	assert_eq!(fs::read_to_string(p.join(name)).unwrap(), local.replace("1.100.1", "1.100.2"));
-	run(&t, &["status", "--file", name], 0);
-}
-
-#[test]
-fn preview_rejects_dirty_and_hidden_changes() {
-	let t = fixture(BASE);
-	let p = t.path().join("repos/one");
-	assert!(run(&t, &["sync"], 1).contains("ready (preview only)"));
-	git(&p, &["update-index", "--assume-unchanged", "version.toml"]);
-	fs::write(p.join("version.toml"), "[tool]\nchannel='mine'\n").unwrap();
-	for args in [vec!["sync"], vec!["sync", "--apply"]] {
-		assert!(run(&t, &args, 2).contains("not a regular tracked path"));
-	}
-	assert!(fs::read_to_string(p.join("version.toml")).unwrap().contains("mine"));
-	fs::write(p.join("notes"), "work").unwrap();
-	assert!(run(&t, &["sync"], 2).contains("dirty working tree"));
-}
-
-#[test]
-fn edit_only_token_in_inline_table() {
-	let t = fixture(BASE);
-	let p = t.path().join("repos/one");
-	let text = "# 日本語\r\ntool = { channel = 'v1', local = 'v1' } # v1\n\n";
-	fs::write(p.join("version.toml"), text).unwrap();
-	git(&p, &["add", "version.toml"]);
-	git(&p, &["commit", "-m", "inline"]);
-	run(&t, &["sync", "--apply"], 0);
-	assert_eq!(
-		fs::read_to_string(p.join("version.toml")).unwrap(),
-		text.replacen("'v1'", "\"v2\"", 1)
-	);
-}
-
-#[test]
-fn detached_head_is_not_a_release_branch() {
-	let t = fixture(BASE);
-	let p = t.path().join("repos/one");
-	git(&p, &["checkout", "--detach"]);
-	run(&t, &["sync"], 2);
-	run(&t, &["sync", "--apply"], 2);
-	run(&t, &["check"], 2);
-	assert!(!p.join("style.txt").exists());
-}
-
-#[test]
-fn preview_matches_shipped_example() {
-	let t = fixture(BASE);
-	fs::write(t.path().join("fleet.toml"), include_str!("../examples/basic/fleet.toml")).unwrap();
-	fs::create_dir(t.path().join("standards")).unwrap();
-	fs::write(
-		t.path().join("standards/tool.toml"),
-		include_str!("../examples/basic/standards/tool.toml"),
-	)
-	.unwrap();
-	fs::rename(t.path().join("repos/one"), t.path().join("repos/alpha")).unwrap();
-	let actual = run(&t, &["status"], 1);
-	for manual in [include_str!("../docs/manual.ja.md"), include_str!("../docs/manual.en.md")] {
-		assert!(manual.replace("\r\n", "\n").contains(&actual), "{actual}");
-	}
-}
-
-#[test]
-fn ssh_alias_is_not_a_command_or_an_option() {
-	let t = fixture(BASE);
-	for alias in ["", "-V", "user@host", "bad host", "lab;echo", "../host"] {
-		let cfg = format!("{BASE}ssh='{alias}'\n");
-		fs::write(t.path().join("fleet.toml"), cfg).unwrap();
-		assert!(run(&t, &["status"], 2).contains("invalid SSH alias"));
-	}
-}
-#[test]
-fn host_is_part_of_checkout_identity() {
-	let t = fixture(BASE);
-	let cfg = format!("{BASE}\n[[projects]]\nname='remote'\nssh='lab'\npath='one'\n");
-	fs::write(t.path().join("fleet.toml"), &cfg).unwrap();
-	run(&t, &["status", "-p", "one"], 1);
-	run(&t, &["check", "-p", "remote"], 1);
-	fs::write(
-		t.path().join("fleet.toml"),
-		format!("{cfg}\n[[projects]]\nname='another'\nssh='LAB'\npath='one'\n"),
-	)
-	.unwrap();
-	assert!(run(&t, &["status", "-p", "one"], 2).contains("duplicate path"));
-}
-
-#[test]
-fn worker_is_a_relative_executable_path() {
-	let t = fixture(BASE);
-	for path in [
-		"../un-fleet",
-		"/bin/un-fleet",
-		"-x/un-fleet",
-		"bin/sh",
-		"bin;id/un-fleet",
-		"$(whoami)/un-fleet",
-		"a b/un-fleet",
-	] {
-		fs::write(t.path().join("fleet.toml"), format!("{BASE}ssh='lab'\nssh_worker='{path}'")).unwrap();
-		assert!(run(&t, &["status"], 2).contains("ssh_worker"));
-	}
-	fs::write(
-		t.path().join("fleet.toml"),
-		format!("{BASE}ssh='lab'\nssh_worker='.cargo/bin/un-fleet'").replace("enabled = true", "enabled = false"),
-	)
-	.unwrap();
-	run(&t, &["check"], 1);
-}
-
-#[test]
-fn doctor_checks_attributes_and_worktree_before_sync() {
-	let t = fixture(BASE);
-	assert!(run(&t, &["doctor"], 1).contains("skipped=1"));
-	fs::write(t.path().join("fleet.toml"), format!("{BASE}require_lf=true\n")).unwrap();
-	let p = t.path().join("repos/one");
-	fs::write(p.join(".gitattributes"), "*.toml text eol=crlf\n").unwrap();
-	assert!(run(&t, &["doctor"], 1).contains("LF issue"));
-	assert!(run(&t, &["sync", "--apply"], 1).contains("blocked"));
-	assert!(!p.join("style.txt").exists());
-	fs::write(p.join(".gitattributes"), "*.toml text eol=lf\n").unwrap();
-	git(&p, &["add", ".gitattributes", "version.toml"]);
-	git(&p, &["commit", "-m", "lf"]);
-	fs::write(p.join("version.toml"), OLD.replacen('\n', "\r\n", 1)).unwrap();
-	assert!(run(&t, &["doctor"], 1).contains("w/mixed"));
-	fs::write(p.join("version.toml"), OLD).unwrap();
-	run(&t, &["doctor"], 0);
-	run(&t, &["sync", "--apply"], 0);
-}
-
-#[test]
-fn doctor_reads_future_pin_without_installing() {
-	let t = fixture(&format!(
-		"{}rust_targets=[]\n",
-		BASE.replace("version.toml", "rust-toolchain.toml")
-			.replace("tool.channel", "toolchain.channel")
-	));
-	let home = t.path().join("rustup");
-	let path = t.path().join("repos/one/rust-toolchain.toml");
-	let old = "[toolchain]\nchannel='stable'\n";
-	fs::write(&path, old).unwrap();
-	fs::write(t.path().join("rules/rust-toolchain.toml"), "[toolchain]\nchannel='1.999.99'\n").unwrap();
-	for args in [&["doctor"][..], &["sync", "--apply"]] {
-		let r = Command::new(env!("CARGO_BIN_EXE_un-fleet"))
-			.current_dir(t.path())
-			.env("RUSTUP_HOME", &home)
-			.env("RUSTUP_DIST_SERVER", "http://127.0.0.1:1")
-			.args(args)
-			.output()
-			.unwrap();
-		assert_eq!(r.status.code(), Some(1), "{r:?}");
-		assert!(String::from_utf8_lossy(&r.stdout).contains("rust 1.999.99 unavailable"));
-		assert_eq!(fs::read_to_string(&path).unwrap(), old);
-		assert!(!home.join("toolchains").exists());
+fn no_symlinks_in_delivery_path() {
+	use std::os::unix::fs::symlink;
+	for suffix in [".local", ".local/fleet", "tool.toml"] {
+		let t = fixture(BASE);
+		let link = t.path().join("repos/alpha").join(suffix);
+		fs::create_dir_all(link.parent().unwrap()).unwrap();
+		let dir = t.path().join("outside");
+		fs::create_dir(&dir).unwrap();
+		symlink(&dir, &link).unwrap();
+		json(&t, "deliver --apply", 2);
+		assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
 	}
 }

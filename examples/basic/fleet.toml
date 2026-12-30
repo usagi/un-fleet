@@ -1,7 +1,7 @@
-schema = 1
+schema = 2
+version = "demo-2"
 root = "repos"
 standards = "standards"
-checks = [["git", "status", "--short"]]
 
 [[files]]
 name = "tool.toml"
@@ -10,5 +10,4 @@ key = "build.channel"
 [[projects]]
 name = "alpha"
 path = "alpha"
-branch = "main"
-enabled = false
+receive = true
